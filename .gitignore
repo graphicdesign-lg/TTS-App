@@ -1,0 +1,12 @@
+# Dependencies and downloaded engines/voices (fetched on the user's own PC, never committed)
+node_modules/
+neural/piper/
+neural/voices/
+neural/piper_windows_amd64.zip
+
+# Generated audio and logs
+*.wav
+*.mp3
+*.part
+neural/*.log
+neural/*.err

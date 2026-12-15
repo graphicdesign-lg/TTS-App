@@ -1,0 +1,662 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Natural Read — Text to Speech</title>
+<!--
+  Natural Read: a single-file text-to-speech app.
+  - Paste (Ctrl+V), type, drag in a .txt file, or open one.
+  - Select part of the text and press Play to read only that part.
+  - Windows voices (including Windows "Natural" voices) are used through the local
+    server in the neural folder. Nothing is downloaded by this app.
+  - Your text stays in this browser (localStorage).
+-->
+<style>
+:root{--bg:#0f1115;--panel:#181b22;--line:#2a2f3a;--text:#e8eaf0;--muted:#8a93a6;--accent:#6c8cff;--accent2:#4b6bf0}
+*{box-sizing:border-box}
+body{margin:0;font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--text);min-height:100vh;display:flex;justify-content:center;padding:24px}
+.app{width:min(960px,100%);display:flex;flex-direction:column;gap:14px}
+h1{font-size:20px;margin:0;font-weight:600}
+h2{font-size:15px;margin:0 0 10px;font-weight:600}
+header{display:flex;justify-content:space-between;align-items:flex-end;flex-wrap:wrap;gap:8px}
+.muted{color:var(--muted);font-size:13px}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px}
+.panel.over{border-color:var(--accent)}
+textarea{width:100%;min-height:300px;resize:vertical;background:#0c0e13;color:var(--text);border:1px solid var(--line);border-radius:10px;padding:14px;font:16px/1.6 Georgia,"Segoe UI",serif;outline:none}
+textarea:focus{border-color:var(--accent)}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+button{background:#232836;color:var(--text);border:1px solid var(--line);border-radius:8px;padding:8px 12px;font:inherit;font-size:14px;cursor:pointer}
+button:hover:not(:disabled){border-color:var(--accent)}
+button.primary{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:600}
+button.primary:hover:not(:disabled){background:var(--accent2)}
+button:disabled{opacity:.4;cursor:not-allowed}
+select{background:#0c0e13;color:var(--text);border:1px solid var(--line);border-radius:8px;padding:8px;font:inherit;font-size:14px;max-width:100%;min-width:300px}
+label{font-size:13px;color:var(--muted);display:flex;align-items:center;gap:8px}
+input[type=range]{width:130px;accent-color:var(--accent)}
+.val{min-width:44px;font-variant-numeric:tabular-nums;color:var(--text);font-size:13px}
+.dot{display:inline-block;width:9px;height:9px;border-radius:50%;background:var(--muted);margin-right:8px}
+.dot.on{background:#4ade80}
+.dot.paused{background:#facc15}
+.track{height:6px;background:#0c0e13;border-radius:4px;margin:12px 0;overflow:hidden}
+#bar{height:100%;width:0;background:var(--accent);transition:width .3s}
+.reader{position:relative;background:#0c0e13;border:1px solid var(--line);border-radius:10px;padding:14px;min-height:90px;max-height:260px;overflow:auto;font-size:16px;line-height:1.7;white-space:pre-wrap;font-family:Georgia,"Segoe UI",serif}
+.reader:empty::before{content:"The text you're listening to will appear here, with the current sentence highlighted.";color:var(--muted);font-family:system-ui,sans-serif;font-size:14px}
+.reader mark{background:rgba(108,140,255,.4);color:var(--text);border-radius:4px;padding:0 2px}
+#warn{color:#facc15;font-size:13px}
+#note{font-size:13px;color:#4ade80}
+.voices{display:flex;flex-direction:column;gap:8px}
+.vcard{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;background:#0c0e13;border:1px solid var(--line);border-radius:10px;padding:10px 12px}
+.vcard b{font-size:15px}
+.tag{display:inline-block;font-size:12px;color:var(--muted);border:1px solid var(--line);border-radius:6px;padding:1px 6px;margin-left:6px}
+.ok{color:#4ade80;font-size:13px}
+</style>
+</head>
+<body>
+<div class="app">
+
+  <header>
+    <div>
+      <h1>Natural Read</h1>
+      <div class="muted">Paste, type or open text, then listen. Select a passage to read only that part.</div>
+    </div>
+    <div class="muted" id="stats"></div>
+  </header>
+
+  <div class="panel" id="drop">
+    <textarea id="text" placeholder="Paste or type text here (Ctrl+V). You can also drag a .txt file into this box."></textarea>
+    <div class="row" style="margin-top:10px">
+      <button id="pasteBtn">Paste from clipboard</button>
+      <button id="readClip" class="primary">Read clipboard aloud</button>
+      <button id="openBtn">Open .txt file</button>
+      <button id="copyBtn">Copy</button>
+      <button id="clearBtn">Clear</button>
+      <span id="note"></span>
+    </div>
+    <input type="file" id="file" accept=".txt,.md,text/plain" hidden>
+  </div>
+
+  <div class="panel">
+    <h2>Voice</h2>
+    <div class="row">
+      <label>Voice <select id="voice"></select></label>
+      <button id="recheck">↻ Recheck voices</button>
+      <button id="exportWav" disabled>Export WAV</button>
+      <button id="exportMp3" disabled hidden>Export MP3</button>
+    </div>
+    <div class="row" style="margin-top:12px">
+      <label>Speed <input type="range" id="rate" min="0.5" max="1.6" step="0.05" value="1"><span class="val" id="rateV">1.00×</span></label>
+      <label>Pitch <input type="range" id="pitch" min="0.8" max="1.2" step="0.02" value="1"><span class="val" id="pitchV">1.00</span></label>
+      <label>Volume <input type="range" id="volume" min="0" max="1" step="0.05" value="1"><span class="val" id="volumeV">100%</span></label>
+    </div>
+    <div class="row" style="margin-top:14px">
+      <button id="play" class="primary">▶ Play</button>
+      <button id="pause" disabled>Pause</button>
+      <button id="stop" disabled>■ Stop</button>
+      <span class="muted">Ctrl+Enter = play · Esc = stop</span>
+    </div>
+    <div id="warn" style="margin-top:10px"></div>
+  </div>
+
+  <div class="panel">
+    <h2>Voices to choose from</h2>
+    <div class="voices" id="voiceCards"></div>
+  </div>
+
+  <div class="panel">
+    <div class="row"><span class="dot" id="dot"></span><span id="status">Ready</span></div>
+    <div class="track"><div id="bar"></div></div>
+    <div class="reader" id="current"></div>
+  </div>
+
+</div>
+
+<script>
+(() => {
+  const $ = id => document.getElementById(id);
+  const text = $('text'), voiceSel = $('voice'), rate = $('rate'), pitch = $('pitch'), volume = $('volume');
+  const playBtn = $('play'), pauseBtn = $('pause'), stopBtn = $('stop');
+  const statusEl = $('status'), dot = $('dot'), current = $('current'), bar = $('bar');
+  const warn = $('warn'), note = $('note'), stats = $('stats'), drop = $('drop');
+  const cards = $('voiceCards'), exportWav = $('exportWav'), exportMp3 = $('exportMp3');
+  const KEY_VOICE = 'naturalread-voice', KEY_TEXT = 'naturalread-text';
+  const SERVER = 'http://127.0.0.1:8765';
+  const MAX_CHUNK = 200; // short chunks keep speech smooth and avoid browser cut-offs
+
+  const synth = window.speechSynthesis;
+  let voices = [], chunks = [], source = '', idx = 0, runId = 0, state = 'idle';
+  let server = null;   // status from the local server, or null if it is not running
+  let audio = null;    // current server-made audio element
+
+  const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const isNatural = v => /natural/i.test(v.name);
+  const isServerSel = () => /^[nw]:/.test(voiceSel.value); // n: = Piper, w: = Windows voice
+  const piperVoices = () => (server && server.piper ? server.voices : []);
+  const winVoices = () => (server ? (server.windows || [])
+    .filter(v => /^en/i.test(v.lang))
+    .sort((a, b) => (isNatural(b) ? 1 : 0) - (isNatural(a) ? 1 : 0)) : []);
+
+  function flash(msg) {
+    note.textContent = msg;
+    clearTimeout(flash.t);
+    flash.t = setTimeout(() => note.textContent = '', 4000);
+  }
+
+  function setState(s, msg) {
+    state = s;
+    dot.className = 'dot' + (s === 'playing' ? ' on' : s === 'paused' ? ' paused' : '');
+    statusEl.textContent = msg;
+    pauseBtn.textContent = s === 'paused' ? 'Resume' : 'Pause';
+    pauseBtn.disabled = s === 'idle';
+    stopBtn.disabled = s === 'idle';
+  }
+
+  // ---------- Text ----------
+  function updateStats() {
+    const t = text.value;
+    const words = (t.trim().match(/\S+/g) || []).length;
+    const mins = words / (160 * (+rate.value));
+    stats.textContent = `${words.toLocaleString()} words · ${t.length.toLocaleString()} chars · about ${mins < 1 ? 'under 1' : Math.round(mins)} min`;
+  }
+
+  function saveText() {
+    try { localStorage.setItem(KEY_TEXT, text.value); } catch (e) {}
+    updateStats();
+  }
+
+  // Split text into sentence-sized chunks, keeping offsets for highlighting.
+  function buildChunks(src) {
+    const units = [];
+    const paraRe = /[^\n]+/g; let p;
+    while ((p = paraRe.exec(src))) {
+      const para = p[0], base = p.index;
+      const sRe = /[^.!?]+(?:[.!?]+|$)/g; let s;
+      while ((s = sRe.exec(para))) {
+        const raw = s[0], t = raw.trim();
+        if (!t) continue;
+        const start = base + s.index + (raw.length - raw.trimStart().length);
+        units.push({ text: t, start, end: start + t.length });
+      }
+    }
+    const out = [];
+    for (const u of units) {
+      const last = out[out.length - 1];
+      if (last && last.text.length + u.text.length + 1 <= MAX_CHUNK) {
+        last.text += ' ' + u.text;
+        last.end = u.end;
+      } else {
+        out.push({ ...u });
+      }
+    }
+    return out;
+  }
+
+  function renderReader(i) {
+    const c = chunks[i];
+    if (!c) { current.textContent = ''; return; }
+    current.innerHTML =
+      esc(source.slice(0, c.start)) +
+      '<mark>' + esc(source.slice(c.start, c.end)) + '</mark>' +
+      esc(source.slice(c.end));
+    const m = current.querySelector('mark');
+    if (m) current.scrollTop = m.offsetTop - current.clientHeight / 3;
+  }
+
+  // ---------- Playback ----------
+  function cleanupAudio() {
+    if (audio) { audio.onended = null; audio.onerror = null; audio.pause(); audio.removeAttribute('src'); audio = null; }
+  }
+
+  function stopAll() {
+    runId++;
+    synth.cancel();
+    cleanupAudio();
+  }
+
+  // Browser voices (system voices)
+  function speakSystem(startIdx) {
+    stopAll();
+    const id = runId;
+    idx = startIdx;
+    const run = () => {
+      if (id !== runId) return;
+      if (idx >= chunks.length) { setState('idle', 'Finished'); bar.style.width = '100%'; return; }
+      const c = chunks[idx];
+      const u = new SpeechSynthesisUtterance(c.text);
+      const v = voices[+voiceSel.value];
+      if (v) { u.voice = v; u.lang = v.lang; }
+      u.rate = +rate.value;
+      u.pitch = +pitch.value;
+      u.volume = +volume.value;
+      u.onstart = () => {
+        if (id !== runId) return;
+        renderReader(idx);
+        bar.style.width = (idx / chunks.length * 100) + '%';
+        setState('playing', `Reading ${idx + 1} of ${chunks.length}`);
+      };
+      u.onend = () => { if (id !== runId) return; idx++; run(); };
+      u.onerror = e => {
+        if (id !== runId || e.error === 'interrupted' || e.error === 'canceled') return;
+        setState('idle', 'Error: ' + e.error + '. Try a different voice.');
+      };
+      synth.speak(u);
+    };
+    run();
+  }
+
+  // Server voices (Windows or Piper). The next chunk is made while the current one plays.
+  function synthChunk(t, sel) {
+    const isWin = sel.startsWith('w:');
+    const url = isWin ? '/synth-windows' : '/synth';
+    const body = isWin
+      ? { text: t, voice: sel.slice(2), rate: +rate.value }
+      : { text: t, voice: sel.slice(2), length_scale: 1 / (+rate.value) };
+    return fetch(SERVER + url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    }).then(async r => {
+      if (!r.ok) { const j = await r.json().catch(() => ({})); throw new Error(j.error || 'HTTP ' + r.status); }
+      return r.blob();
+    });
+  }
+
+  function speakServer(startIdx) {
+    stopAll();
+    const id = runId;
+    const voice = voiceSel.value;
+    idx = startIdx;
+    let pending = synthChunk(chunks[idx].text, voice).catch(e => e);
+
+    const run = async () => {
+      if (id !== runId) return;
+      if (idx >= chunks.length) { setState('idle', 'Finished'); bar.style.width = '100%'; return; }
+      setState('playing', `Preparing ${idx + 1} of ${chunks.length}…`);
+      const blob = await pending;
+      if (id !== runId) return;
+      if (blob instanceof Error) { setState('idle', 'Voice error: ' + blob.message); return; }
+      if (idx + 1 < chunks.length) pending = synthChunk(chunks[idx + 1].text, voice).catch(e => e);
+
+      const url = URL.createObjectURL(blob);
+      const a = new Audio(url);
+      audio = a;
+      a.volume = +volume.value;
+      a.onended = () => { URL.revokeObjectURL(url); if (id !== runId) return; idx++; run(); };
+      a.onerror = () => { if (id === runId) setState('idle', 'Could not play the audio.'); };
+      renderReader(idx);
+      bar.style.width = (idx / chunks.length * 100) + '%';
+      setState('playing', `Reading ${idx + 1} of ${chunks.length}`);
+      try { await a.play(); } catch (e) { if (id === runId) setState('idle', 'Playback blocked: ' + e.message); }
+    };
+    run();
+  }
+
+  function play() {
+    const sel = text.value.substring(text.selectionStart, text.selectionEnd).trim();
+    source = sel || text.value;
+    if (!source.trim()) { flash('Nothing to read. Paste or type some text first.'); return; }
+    if (!isServerSel() && !voices.length) { flash('No browser voices available. Pick a Windows voice.'); return; }
+    chunks = buildChunks(source);
+    if (!chunks.length) { flash('Nothing readable in that text.'); return; }
+    bar.style.width = '0%';
+    setState('playing', 'Starting…');
+    if (isServerSel()) speakServer(0); else speakSystem(0);
+  }
+
+  function togglePause() {
+    if (state === 'playing') {
+      if (audio) audio.pause(); else synth.pause();
+      setState('paused', 'Paused');
+    } else if (state === 'paused') {
+      if (audio) audio.play().catch(() => {}); else synth.resume();
+      setState('playing', `Reading ${idx + 1} of ${chunks.length}`);
+    }
+  }
+
+  function stop() {
+    stopAll();
+    idx = 0;
+    bar.style.width = '0%';
+    setState('idle', 'Stopped');
+  }
+
+  // ---------- Voices ----------
+  function rank(v) {
+    let s = 0;
+    if (isNatural(v)) s += 100;
+    if (/online/i.test(v.name)) s += 40;
+    if (/^en/i.test(v.lang)) s += 50;
+    if (/google/i.test(v.name)) s += 25;
+    return s;
+  }
+
+  function loadVoices() {
+    voices = synth.getVoices().slice().sort((a, b) => rank(b) - rank(a) || a.name.localeCompare(b.name));
+    voiceSel.innerHTML = '';
+    const win = winVoices(), piper = piperVoices();
+
+    if (win.length) {
+      const g = document.createElement('optgroup');
+      g.label = 'Windows voices (offline)';
+      win.forEach(v => g.appendChild(new Option(`${v.name} — ${v.lang}, ${v.gender}${isNatural(v) ? '  ★ natural' : ''}`, 'w:' + v.id)));
+      voiceSel.appendChild(g);
+    }
+    if (piper.length) {
+      const g = document.createElement('optgroup');
+      g.label = 'Piper (less natural)';
+      server.catalog.filter(c => c.installed).forEach(c => g.appendChild(new Option(`${c.name} — ${c.accent}, ${c.gender}`, 'n:' + c.id)));
+      voiceSel.appendChild(g);
+    }
+    if (voices.length) {
+      const g = document.createElement('optgroup');
+      g.label = 'Browser voices';
+      voices.forEach((v, i) => g.appendChild(new Option(`${v.name} — ${v.lang}${isNatural(v) ? '  ★ natural' : ''}`, String(i))));
+      voiceSel.appendChild(g);
+    }
+
+    const saved = localStorage.getItem(KEY_VOICE) || '';
+    let chosen = '';
+    if (saved.startsWith('w:') && win.some(v => 'w:' + v.id === saved)) chosen = saved;
+    else if (saved.startsWith('n:') && piper.includes(saved.slice(2))) chosen = saved;
+    else if (!/^[nw]:/.test(saved)) { const si = voices.findIndex(v => v.voiceURI === saved); if (si >= 0) chosen = String(si); }
+    if (!chosen) chosen = win.length ? 'w:' + win[0].id : piper.length ? 'n:' + piper[0] : voices.length ? '0' : '';
+    voiceSel.value = chosen;
+    updateExportButtons();
+
+    const hints = [];
+    if (!server) hints.push('The voice server is not running. Start it with: node neural\\server.js, then click ↻ Recheck voices.');
+    else if (!win.some(isNatural)) hints.push('Natural Windows voices are not installed yet. See "Voices to choose from" below.');
+    if (!server && !voices.some(isNatural)) hints.push('Tip: open this file in Microsoft Edge for more "Natural" browser voices.');
+    warn.textContent = !voices.length && !win.length && !piper.length ? 'No voices found on this system.' : hints.join(' ');
+  }
+
+  function updateExportButtons() {
+    const ok = isServerSel();
+    exportWav.disabled = !ok;
+    exportMp3.disabled = !ok;
+    exportMp3.hidden = !(server && server.ffmpeg);
+  }
+
+  function useVoice(sel, name) {
+    voiceSel.value = sel;
+    localStorage.setItem(KEY_VOICE, sel);
+    updateExportButtons();
+    if (state !== 'idle') stop();
+    flash(`Selected ${name}`);
+  }
+
+  function renderVoiceCards() {
+    cards.innerHTML = '';
+    if (!server) {
+      cards.innerHTML = '<div class="muted">The voice server is not reachable. Open a terminal in the natural-read folder, run <b>node neural\\server.js</b>, keep it open, then click ↻ Recheck voices.</div>';
+      return;
+    }
+
+    // Windows voices: already on this PC. This app downloads nothing for them.
+    const head = document.createElement('div');
+    head.className = 'muted';
+    head.innerHTML = '<b>Windows voices (already on this PC)</b>';
+    cards.appendChild(head);
+    const win = winVoices();
+    if (!win.some(isNatural)) {
+      const tip = document.createElement('div');
+      tip.className = 'muted';
+      tip.textContent = 'Natural voices are not installed yet. To add them: open Windows Settings → Accessibility → Narrator → Add natural voices, pick the ones you like, let Windows install them, then click ↻ Recheck voices. Windows downloads them, not this app.';
+      cards.appendChild(tip);
+    }
+    win.forEach(v => {
+      const row = document.createElement('div');
+      row.className = 'vcard';
+      row.innerHTML = `<div><b>${esc(v.name)}</b><span class="tag">${esc(v.lang)}</span><span class="tag">${esc(v.gender)}</span>${isNatural(v) ? '<span class="tag">★ natural</span>' : ''}</div>`;
+      const b = document.createElement('button');
+      b.className = 'primary';
+      b.textContent = 'Use this voice';
+      b.onclick = () => useVoice('w:' + v.id, v.name);
+      row.appendChild(b);
+      cards.appendChild(row);
+    });
+
+    // Piper voices: optional, downloaded only when you click
+    const ph = document.createElement('div');
+    ph.className = 'muted';
+    ph.style.marginTop = '8px';
+    ph.innerHTML = '<b>Piper voices (synthetic, less natural)</b>';
+    cards.appendChild(ph);
+    if (!server.piper) {
+      const row = document.createElement('div');
+      row.className = 'vcard';
+      row.innerHTML = '<div><b>Piper engine</b><span class="tag">optional</span><div class="muted">Only needed if you want Piper voices.</div></div>';
+      const b = document.createElement('button');
+      b.textContent = 'Download engine';
+      b.onclick = () => install('/install-engine', {}, b, 'Piper engine');
+      row.appendChild(b);
+      cards.appendChild(row);
+    }
+    server.catalog.forEach(c => {
+      const row = document.createElement('div');
+      row.className = 'vcard';
+      row.innerHTML = `<div><b>${esc(c.name)}</b><span class="tag">${esc(c.accent)}</span><span class="tag">${esc(c.gender)}</span><span class="tag">${esc(c.quality)}</span><span class="tag">${esc(c.size)}</span></div>`;
+      const b = document.createElement('button');
+      if (c.installed) {
+        const ok = document.createElement('span');
+        ok.className = 'ok';
+        ok.textContent = 'Installed ✓ ';
+        row.appendChild(ok);
+        b.textContent = 'Use this voice';
+        b.className = 'primary';
+        b.onclick = () => useVoice('n:' + c.id, c.name);
+      } else {
+        b.textContent = c.downloading ? 'Downloading…' : `Download ${c.size}`;
+        b.disabled = !server.piper || c.downloading;
+        b.onclick = () => install('/install-voice', { id: c.id }, b, c.name);
+      }
+      row.appendChild(b);
+      cards.appendChild(row);
+    });
+  }
+
+  // Downloads happen only here, when the user clicks a Download button (Piper only).
+  async function install(path, body, btn, label) {
+    btn.disabled = true;
+    const old = btn.textContent;
+    btn.textContent = 'Downloading…';
+    flash(`Downloading ${label}. This can take several minutes; keep this page open.`);
+    try {
+      const r = await fetch(SERVER + path, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(j.error || 'HTTP ' + r.status);
+      flash(`${label} installed.`);
+    } catch (e) {
+      flash(`Download failed: ${e.message}`);
+      btn.textContent = old;
+      btn.disabled = false;
+    }
+    await refreshServer();
+  }
+
+  async function refreshServer(refresh = false) {
+    try {
+      const ctrl = new AbortController();
+      const t = setTimeout(() => ctrl.abort(), refresh ? 20000 : 2000);
+      const r = await fetch(SERVER + '/status' + (refresh ? '?refresh=1' : ''), { signal: ctrl.signal });
+      clearTimeout(t);
+      server = await r.json();
+    } catch (e) {
+      server = null;
+    }
+    loadVoices();
+    renderVoiceCards();
+  }
+
+  // ---------- Export ----------
+  function parseWav(buf) {
+    const v = new DataView(buf);
+    let off = 12, fmt = null, data = null;
+    while (off + 8 <= buf.byteLength) {
+      const id = String.fromCharCode(v.getUint8(off), v.getUint8(off + 1), v.getUint8(off + 2), v.getUint8(off + 3));
+      const size = v.getUint32(off + 4, true);
+      if (id === 'fmt ') fmt = { channels: v.getUint16(off + 10, true), rate: v.getUint32(off + 12, true), bits: v.getUint16(off + 22, true) };
+      else if (id === 'data') data = new Uint8Array(buf, off + 8, Math.min(size, buf.byteLength - off - 8));
+      off += 8 + size + (size & 1);
+    }
+    return { fmt, data };
+  }
+
+  function joinWavs(bufs) {
+    const parts = bufs.map(parseWav);
+    const fmt = parts[0].fmt;
+    const total = parts.reduce((n, p) => n + p.data.length, 0);
+    const out = new ArrayBuffer(44 + total), v = new DataView(out), u = new Uint8Array(out);
+    const w = (o, s) => { for (let i = 0; i < s.length; i++) v.setUint8(o + i, s.charCodeAt(i)); };
+    w(0, 'RIFF'); v.setUint32(4, 36 + total, true); w(8, 'WAVE');
+    w(12, 'fmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true);
+    v.setUint16(22, fmt.channels, true); v.setUint32(24, fmt.rate, true);
+    v.setUint32(28, fmt.rate * fmt.channels * fmt.bits / 8, true);
+    v.setUint16(32, fmt.channels * fmt.bits / 8, true); v.setUint16(34, fmt.bits, true);
+    w(36, 'data'); v.setUint32(40, total, true);
+    let o = 44;
+    for (const p of parts) { u.set(p.data, o); o += p.data.length; }
+    return out;
+  }
+
+  function download(blob, name) {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = name;
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+  }
+
+  async function exportAudio(asMp3) {
+    if (!isServerSel()) { flash('Pick a Windows or Piper voice first.'); return; }
+    const sel = text.value.substring(text.selectionStart, text.selectionEnd).trim();
+    const src = sel || text.value;
+    if (!src.trim()) { flash('Nothing to export.'); return; }
+    const parts = buildChunks(src);
+    const voice = voiceSel.value;
+    const wavs = [];
+    try {
+      for (let i = 0; i < parts.length; i++) {
+        flash(`Exporting ${i + 1} of ${parts.length}…`);
+        wavs.push(await synthChunk(parts[i].text, voice));
+      }
+      flash('Joining audio…');
+      const wav = joinWavs(await Promise.all(wavs.map(b => b.arrayBuffer())));
+      let blob = new Blob([wav], { type: 'audio/wav' }), name = 'natural-read.wav';
+      if (asMp3) {
+        const r = await fetch(SERVER + '/mp3', { method: 'POST', headers: { 'Content-Type': 'audio/wav' }, body: blob });
+        if (!r.ok) { const j = await r.json().catch(() => ({})); throw new Error(j.error || 'HTTP ' + r.status); }
+        blob = await r.blob();
+        name = 'natural-read.mp3';
+      }
+      download(blob, name);
+      flash('Exported ' + name);
+    } catch (e) {
+      flash('Export failed: ' + e.message);
+    }
+  }
+
+  // ---------- Clipboard and files ----------
+  async function pasteFromClipboard(andPlay) {
+    try {
+      const t = await navigator.clipboard.readText();
+      if (!t) { flash('The clipboard is empty.'); return; }
+      text.value = t;
+      saveText();
+      if (andPlay) play(); else flash('Pasted from clipboard.');
+    } catch (e) {
+      text.focus();
+      flash('Clipboard access blocked. Click in the box and press Ctrl+V.');
+    }
+  }
+
+  async function copyText() {
+    const sel = text.value.substring(text.selectionStart, text.selectionEnd);
+    const t = sel || text.value;
+    if (!t) { flash('Nothing to copy.'); return; }
+    try {
+      await navigator.clipboard.writeText(t);
+    } catch (e) {
+      const ta = document.createElement('textarea');
+      ta.value = t; document.body.appendChild(ta); ta.select();
+      document.execCommand('copy'); ta.remove();
+    }
+    flash(sel ? 'Selection copied.' : 'Copied.');
+  }
+
+  async function loadFile(f) {
+    if (!f) return;
+    text.value = await f.text();
+    saveText();
+    flash(`Loaded ${f.name}`);
+  }
+
+  // ---------- Events ----------
+  rate.addEventListener('input', () => { $('rateV').textContent = (+rate.value).toFixed(2) + '×'; updateStats(); });
+  pitch.addEventListener('input', () => $('pitchV').textContent = (+pitch.value).toFixed(2));
+  volume.addEventListener('input', () => $('volumeV').textContent = Math.round(volume.value * 100) + '%');
+  voiceSel.addEventListener('change', () => {
+    const val = voiceSel.value;
+    if (/^[nw]:/.test(val)) localStorage.setItem(KEY_VOICE, val);
+    else { const v = voices[+val]; if (v) localStorage.setItem(KEY_VOICE, v.voiceURI); }
+    if (state !== 'idle') stop();
+    updateExportButtons();
+  });
+
+  text.addEventListener('input', saveText);
+  playBtn.addEventListener('click', () => { if (state !== 'idle') stop(); play(); });
+  pauseBtn.addEventListener('click', togglePause);
+  stopBtn.addEventListener('click', stop);
+  exportWav.addEventListener('click', () => exportAudio(false));
+  exportMp3.addEventListener('click', () => exportAudio(true));
+  $('recheck').addEventListener('click', async () => {
+    flash('Checking voices…');
+    await refreshServer(true);
+    flash(server ? 'Voices updated.' : 'The voice server is not reachable.');
+  });
+
+  $('pasteBtn').addEventListener('click', () => pasteFromClipboard(false));
+  $('readClip').addEventListener('click', () => pasteFromClipboard(true));
+  $('copyBtn').addEventListener('click', copyText);
+  $('clearBtn').addEventListener('click', () => {
+    stop(); text.value = ''; current.textContent = ''; saveText(); text.focus();
+  });
+  $('openBtn').addEventListener('click', () => $('file').click());
+  $('file').addEventListener('change', e => loadFile(e.target.files[0]));
+
+  ['dragenter', 'dragover'].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.add('over'); }));
+  ['dragleave', 'drop'].forEach(ev => drop.addEventListener(ev, () => drop.classList.remove('over')));
+  drop.addEventListener('drop', e => {
+    e.preventDefault();
+    const f = e.dataTransfer.files[0];
+    if (f) { loadFile(f); return; }
+    const t = e.dataTransfer.getData('text/plain');
+    if (t) { text.focus(); document.execCommand('insertText', false, t); }
+  });
+
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); playBtn.click(); }
+    else if (e.key === 'Escape' && state !== 'idle') stop();
+  });
+
+  window.addEventListener('beforeunload', stopAll);
+
+  // ---------- Init ----------
+  try { text.value = localStorage.getItem(KEY_TEXT) || ''; } catch (e) {}
+  updateStats();
+  setState('idle', 'Ready');
+  if ('speechSynthesis' in window) {
+    loadVoices();
+    synth.onvoiceschanged = loadVoices;
+    setTimeout(() => { if (!voices.length) loadVoices(); }, 800);
+  }
+  refreshServer();
+})();
+</script>
+</body>
+</html>
