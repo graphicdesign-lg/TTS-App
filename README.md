@@ -11,7 +11,7 @@ Text-to-speech app for Windows. Paste or type text, then listen to it or export 
 
 ## Quick start
 1. Open `index.html` in Microsoft Edge or Chrome. The browser voices work straight away.
-2. For the most natural voices, install Windows Natural voices: Settings → Accessibility → Narrator → Add natural voices.
+2. For the most natural voices, open **Voices to choose from** and click **Download model** under Kokoro (about 90 MB, once). Kokoro-82M is Apache-2.0 licensed.
 3. Start the voice server. Open a terminal in this folder and run:
    ```
    node neural\server.js

@@ -4,6 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Natural Read — Text to Speech</title>
+<meta name="claude:search" content="Natural Read is a text-to-speech page. Paste or type text, open a text file, and listen to it read aloud with the voices in your browser. It has a clean dark layout with a progress bar and highlights each sentence as it is read. Also known as a read-aloud tool or TTS reader.">
 <!--
   Natural Read: a single-file text-to-speech app.
   - Paste (Ctrl+V), type, drag in a .txt file, or open one.
@@ -121,6 +122,8 @@ input[type=range]{width:130px;accent-color:var(--accent)}
   const cards = $('voiceCards'), exportWav = $('exportWav'), exportMp3 = $('exportMp3');
   const KEY_VOICE = 'naturalread-voice', KEY_TEXT = 'naturalread-text';
   const SERVER = 'http://127.0.0.1:8765';
+  // Hosted page (not opened from this PC): no local server, clipboard reads or file downloads.
+  const HOSTED = location.protocol.startsWith('http') && !/^(localhost|127\.0\.0\.1)$/.test(location.hostname);
   const MAX_CHUNK = 200; // short chunks keep speech smooth and avoid browser cut-offs
 
   const synth = window.speechSynthesis;
@@ -130,11 +133,13 @@ input[type=range]{width:130px;accent-color:var(--accent)}
 
   const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const isNatural = v => /natural/i.test(v.name);
-  const isServerSel = () => /^[nw]:/.test(voiceSel.value); // n: = Piper, w: = Windows voice
+  const isServerSel = () => /^[nwk]:/.test(voiceSel.value); // k: = Kokoro, w: = Windows voice, n: = Piper
   const piperVoices = () => (server && server.piper ? server.voices : []);
   const winVoices = () => (server ? (server.windows || [])
     .filter(v => /^en/i.test(v.lang))
     .sort((a, b) => (isNatural(b) ? 1 : 0) - (isNatural(a) ? 1 : 0)) : []);
+
+  const kokoroList = () => (server && server.kokoro && server.kokoro.ready ? server.kokoro.voices : []);
 
   function flash(msg) {
     note.textContent = msg;
@@ -246,11 +251,13 @@ input[type=range]{width:130px;accent-color:var(--accent)}
 
   // Server voices (Windows or Piper). The next chunk is made while the current one plays.
   function synthChunk(t, sel) {
-    const isWin = sel.startsWith('w:');
-    const url = isWin ? '/synth-windows' : '/synth';
-    const body = isWin
-      ? { text: t, voice: sel.slice(2), rate: +rate.value }
-      : { text: t, voice: sel.slice(2), length_scale: 1 / (+rate.value) };
+    const kind = sel.charAt(0);
+    const url = kind === 'k' ? '/synth-kokoro' : kind === 'w' ? '/synth-windows' : '/synth';
+    const body = kind === 'k'
+      ? { text: t, voice: sel.slice(2), speed: +rate.value }
+      : kind === 'w'
+        ? { text: t, voice: sel.slice(2), rate: +rate.value }
+        : { text: t, voice: sel.slice(2), length_scale: 1 / (+rate.value) };
     return fetch(SERVER + url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -335,6 +342,12 @@ input[type=range]{width:130px;accent-color:var(--accent)}
     voiceSel.innerHTML = '';
     const win = winVoices(), piper = piperVoices();
 
+    if (kokoroList().length) {
+      const g = document.createElement('optgroup');
+      g.label = 'Kokoro (most natural)';
+      kokoroList().forEach(v => g.appendChild(new Option(`${v.name} — ${v.accent}, ${v.gender}  ★ best`, 'k:' + v.id)));
+      voiceSel.appendChild(g);
+    }
     if (win.length) {
       const g = document.createElement('optgroup');
       g.label = 'Windows voices (offline)';
@@ -357,15 +370,17 @@ input[type=range]{width:130px;accent-color:var(--accent)}
     const saved = localStorage.getItem(KEY_VOICE) || '';
     let chosen = '';
     if (saved.startsWith('w:') && win.some(v => 'w:' + v.id === saved)) chosen = saved;
+    else if (saved.startsWith('k:') && kokoroList().some(v => 'k:' + v.id === saved)) chosen = saved;
     else if (saved.startsWith('n:') && piper.includes(saved.slice(2))) chosen = saved;
-    else if (!/^[nw]:/.test(saved)) { const si = voices.findIndex(v => v.voiceURI === saved); if (si >= 0) chosen = String(si); }
-    if (!chosen) chosen = win.length ? 'w:' + win[0].id : piper.length ? 'n:' + piper[0] : voices.length ? '0' : '';
+    else if (!/^[nwk]:/.test(saved)) { const si = voices.findIndex(v => v.voiceURI === saved); if (si >= 0) chosen = String(si); }
+    if (!chosen) chosen = kokoroList().length ? 'k:' + kokoroList()[0].id : win.length ? 'w:' + win[0].id : piper.length ? 'n:' + piper[0] : voices.length ? '0' : '';
     voiceSel.value = chosen;
     updateExportButtons();
 
     const hints = [];
-    if (!server) hints.push('The voice server is not running. Start it with: node neural\\server.js, then click ↻ Recheck voices.');
-    else if (!win.some(isNatural)) hints.push('Natural Windows voices are not installed yet. See "Voices to choose from" below.');
+    if (HOSTED) hints.push('Hosted page: browser voices only. Download the app from GitHub for Windows Natural voices and audio export.');
+    else if (!server) hints.push('The voice server is not running. Start it with: node neural\\server.js, then click ↻ Recheck voices.');
+    else if (!kokoroList().length) hints.push('For the most natural voices, download the Kokoro model under "Voices to choose from" below.');
     if (!server && !voices.some(isNatural)) hints.push('Tip: open this file in Microsoft Edge for more "Natural" browser voices.');
     warn.textContent = !voices.length && !win.length && !piper.length ? 'No voices found on this system.' : hints.join(' ');
   }
@@ -374,7 +389,8 @@ input[type=range]{width:130px;accent-color:var(--accent)}
     const ok = isServerSel();
     exportWav.disabled = !ok;
     exportMp3.disabled = !ok;
-    exportMp3.hidden = !(server && server.ffmpeg);
+    exportWav.hidden = HOSTED;
+    exportMp3.hidden = HOSTED || !(server && server.ffmpeg);
   }
 
   function useVoice(sel, name) {
@@ -387,10 +403,49 @@ input[type=range]{width:130px;accent-color:var(--accent)}
 
   function renderVoiceCards() {
     cards.innerHTML = '';
+    if (HOSTED) {
+      cards.innerHTML = '<div class="muted">Hosted page: browser voices are listed in the Voice menu above. For Windows Natural voices and audio export, download the app from GitHub and run it on your PC.</div>';
+      return;
+    }
     if (!server) {
       cards.innerHTML = '<div class="muted">The voice server is not reachable. Open a terminal in the natural-read folder, run <b>node neural\\server.js</b>, keep it open, then click ↻ Recheck voices.</div>';
       return;
     }
+
+    // Kokoro: the most natural voices. The model downloads only when you press the button.
+    const kk = server.kokoro || { ready: false, loading: false, voices: [] };
+    const kh = document.createElement('div');
+    kh.className = 'muted';
+    kh.innerHTML = '<b>Kokoro (most natural, offline)</b>';
+    cards.appendChild(kh);
+    if (!kk.ready) {
+      const row = document.createElement('div');
+      row.className = 'vcard';
+      row.innerHTML = '<div><b>Kokoro-82M voice model</b><span class="tag">Apache-2.0</span><span class="tag">≈90 MB</span><div class="muted">One-time download. After that all five voices work offline.</div></div>';
+      const b = document.createElement('button');
+      b.className = 'primary';
+      b.textContent = kk.loading ? 'Downloading…' : 'Download model';
+      b.disabled = !!kk.loading;
+      b.onclick = () => install('/install-kokoro', {}, b, 'Kokoro model');
+      row.appendChild(b);
+      cards.appendChild(row);
+    }
+    kk.voices.forEach(v => {
+      const row = document.createElement('div');
+      row.className = 'vcard';
+      row.innerHTML = `<div><b>${esc(v.name)}</b><span class="tag">${esc(v.accent)}</span><span class="tag">${esc(v.gender)}</span></div>`;
+      const b = document.createElement('button');
+      if (kk.ready) {
+        b.className = 'primary';
+        b.textContent = 'Use this voice';
+        b.onclick = () => useVoice('k:' + v.id, v.name);
+      } else {
+        b.textContent = 'Needs model';
+        b.disabled = true;
+      }
+      row.appendChild(b);
+      cards.appendChild(row);
+    });
 
     // Windows voices: already on this PC. This app downloads nothing for them.
     const head = document.createElement('div');
@@ -602,7 +657,7 @@ input[type=range]{width:130px;accent-color:var(--accent)}
   volume.addEventListener('input', () => $('volumeV').textContent = Math.round(volume.value * 100) + '%');
   voiceSel.addEventListener('change', () => {
     const val = voiceSel.value;
-    if (/^[nw]:/.test(val)) localStorage.setItem(KEY_VOICE, val);
+    if (/^[nwk]:/.test(val)) localStorage.setItem(KEY_VOICE, val);
     else { const v = voices[+val]; if (v) localStorage.setItem(KEY_VOICE, v.voiceURI); }
     if (state !== 'idle') stop();
     updateExportButtons();
@@ -655,7 +710,7 @@ input[type=range]{width:130px;accent-color:var(--accent)}
     synth.onvoiceschanged = loadVoices;
     setTimeout(() => { if (!voices.length) loadVoices(); }, 800);
   }
-  refreshServer();
+  if (HOSTED) { $('recheck').hidden = true; } else { refreshServer(); }
 })();
 </script>
 </body>

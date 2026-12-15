@@ -176,6 +176,45 @@ async function synthWindows(text, voiceId, rate) {
   }
 }
 
+// Kokoro-82M: the most natural open voice engine here (Apache-2.0). The model is loaded
+// only when the user clicks Download in the app.
+const KOKORO_MODEL = 'onnx-community/Kokoro-82M-v1.0-ONNX';
+const KOKORO_VOICES = [
+  { id: 'af_heart',   name: 'Heart',   accent: 'US English',      gender: 'female' },
+  { id: 'af_bella',   name: 'Bella',   accent: 'US English',      gender: 'female' },
+  { id: 'am_michael', name: 'Michael', accent: 'US English',      gender: 'male' },
+  { id: 'bf_emma',    name: 'Emma',    accent: 'British English', gender: 'female' },
+  { id: 'bm_george',  name: 'George',  accent: 'British English', gender: 'male' },
+];
+let kokoro = null;
+let kokoroLoading = null;
+
+function loadKokoro() {
+  if (kokoro) return Promise.resolve(kokoro);
+  if (!kokoroLoading) {
+    kokoroLoading = import('kokoro-js')
+      .then(m => m.KokoroTTS.from_pretrained(KOKORO_MODEL, { dtype: 'q8', device: 'cpu' }))
+      .then(model => { kokoro = model; return model; })
+      .catch(e => { kokoroLoading = null; throw e; });
+  }
+  return kokoroLoading;
+}
+
+// Convert Float32 samples to a 16-bit mono WAV file.
+function floatToWav(samples, sampleRate) {
+  const data = Buffer.alloc(samples.length * 2);
+  for (let i = 0; i < samples.length; i++) {
+    const s = Math.max(-1, Math.min(1, samples[i]));
+    data.writeInt16LE(Math.round(s < 0 ? s * 0x8000 : s * 0x7fff), i * 2);
+  }
+  const header = Buffer.alloc(44);
+  header.write('RIFF', 0); header.writeUInt32LE(36 + data.length, 4); header.write('WAVE', 8);
+  header.write('fmt ', 12); header.writeUInt32LE(16, 16); header.writeUInt16LE(1, 20); header.writeUInt16LE(1, 22);
+  header.writeUInt32LE(sampleRate, 24); header.writeUInt32LE(sampleRate * 2, 28); header.writeUInt16LE(2, 32); header.writeUInt16LE(16, 34);
+  header.write('data', 36); header.writeUInt32LE(data.length, 40);
+  return Buffer.concat([header, data]);
+}
+
 function status() {
   const installed = listVoices();
   return {
@@ -183,6 +222,7 @@ function status() {
     piper: fs.existsSync(PIPER_EXE),
     voices: installed,
     windows: windowsVoices,
+    kokoro: { ready: !!kokoro, loading: !!kokoroLoading && !kokoro, model: KOKORO_MODEL, voices: KOKORO_VOICES },
     catalog: CATALOG.map(v => ({ ...v, installed: installed.includes(v.id), downloading: busy.has(v.id) })),
     ffmpeg: HAS_FFMPEG,
   };
@@ -197,6 +237,24 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' && url === '/status') {
       if (req.url.includes('refresh=1')) await loadWindowsVoices();
       return json(res, 200, status());
+    }
+
+    if (req.method === 'POST' && url === '/install-kokoro') {
+      await loadKokoro();
+      return json(res, 200, { ok: true });
+    }
+
+    if (req.method === 'POST' && url === '/synth-kokoro') {
+      if (!kokoro) return json(res, 409, { error: 'Download the Kokoro voice model first.' });
+      const body = JSON.parse((await readBody(req)).toString('utf8'));
+      if (!KOKORO_VOICES.some(v => v.id === body.voice)) return json(res, 400, { error: 'Unknown Kokoro voice' });
+      const text = String(body.text || '').slice(0, 1000);
+      if (!text.trim()) return json(res, 400, { error: 'No text' });
+      const speed = Math.min(2, Math.max(0.5, Number(body.speed) || 1));
+      const audio = await kokoro.generate(text, { voice: body.voice, speed });
+      const wav = floatToWav(audio.audio, audio.sampling_rate);
+      res.writeHead(200, { 'Content-Type': 'audio/wav', 'Content-Length': wav.length });
+      return res.end(wav);
     }
 
     if (req.method === 'POST' && url === '/synth-windows') {
