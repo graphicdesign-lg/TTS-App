@@ -1,0 +1,13 @@
+{
+  "name": "natural-read-desktop",
+  "version": "1.0.0",
+  "description": "Natural Read desktop app: paste text and listen to natural voices, offline.",
+  "main": "main.js",
+  "private": true,
+  "scripts": {
+    "start": "electron ."
+  },
+  "devDependencies": {
+    "electron": "^45.8.1"
+  }
+}

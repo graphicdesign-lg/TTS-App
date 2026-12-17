@@ -320,6 +320,11 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
+server.on('error', e => {
+  // Another copy (or the desktop app) already runs the server on this port: reuse it.
+  console.log(e.code === 'EADDRINUSE' ? `Voice server already running on port ${PORT}.` : 'Voice server error: ' + e.message);
+});
+
 server.listen(PORT, HOST, () => {
   console.log(`Natural Read neural server: http://${HOST}:${PORT}`);
   loadWindowsVoices().then(() => console.log(`Windows voices: ${windowsVoices.map(v => v.name).join(', ') || 'none'}`));

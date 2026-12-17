@@ -130,6 +130,8 @@ input[type=range]{width:130px;accent-color:var(--accent)}
   let voices = [], chunks = [], source = '', idx = 0, runId = 0, state = 'idle';
   let server = null;   // status from the local server, or null if it is not running
   let audio = null;    // current server-made audio element
+  // One shared player, unlocked by the Play click, so browsers don't block later chunks.
+  const player = new Audio();
 
   const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const isNatural = v => /natural/i.test(v.name);
@@ -221,6 +223,7 @@ input[type=range]{width:130px;accent-color:var(--accent)}
   // Browser voices (system voices)
   function speakSystem(startIdx) {
     stopAll();
+    synth.resume(); // some browsers leave speech paused after a cancel
     const id = runId;
     idx = startIdx;
     const run = () => {
@@ -268,12 +271,23 @@ input[type=range]{width:130px;accent-color:var(--accent)}
     });
   }
 
+  // Try a chunk again once if the server hiccups.
+  function synthRetry(t, sel) {
+    return synthChunk(t, sel).catch(() => new Promise(r => setTimeout(r, 800)).then(() => synthChunk(t, sel)));
+  }
+
+  // Browsers only let audio start from a user click: unlock the shared player on Play.
+  function unlockAudio() {
+    player.src = 'data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEARKwAAIhYAQACABAAZGF0YQAAAAA=';
+    player.play().catch(() => {});
+  }
+
   function speakServer(startIdx) {
     stopAll();
     const id = runId;
     const voice = voiceSel.value;
     idx = startIdx;
-    let pending = synthChunk(chunks[idx].text, voice).catch(e => e);
+    let pending = synthRetry(chunks[idx].text, voice).catch(e => e);
 
     const run = async () => {
       if (id !== runId) return;
@@ -282,14 +296,15 @@ input[type=range]{width:130px;accent-color:var(--accent)}
       const blob = await pending;
       if (id !== runId) return;
       if (blob instanceof Error) { setState('idle', 'Voice error: ' + blob.message); return; }
-      if (idx + 1 < chunks.length) pending = synthChunk(chunks[idx + 1].text, voice).catch(e => e);
+      if (idx + 1 < chunks.length) pending = synthRetry(chunks[idx + 1].text, voice).catch(e => e);
 
       const url = URL.createObjectURL(blob);
-      const a = new Audio(url);
+      const a = player;
       audio = a;
       a.volume = +volume.value;
       a.onended = () => { URL.revokeObjectURL(url); if (id !== runId) return; idx++; run(); };
-      a.onerror = () => { if (id === runId) setState('idle', 'Could not play the audio.'); };
+      a.onerror = () => { if (id === runId) setState('idle', 'Could not play the audio. Press Play again.'); };
+      a.src = url;
       renderReader(idx);
       bar.style.width = (idx / chunks.length * 100) + '%';
       setState('playing', `Reading ${idx + 1} of ${chunks.length}`);
@@ -534,14 +549,18 @@ input[type=range]{width:130px;accent-color:var(--accent)}
   }
 
   async function refreshServer(refresh = false) {
-    try {
-      const ctrl = new AbortController();
-      const t = setTimeout(() => ctrl.abort(), refresh ? 20000 : 2000);
-      const r = await fetch(SERVER + '/status' + (refresh ? '?refresh=1' : ''), { signal: ctrl.signal });
-      clearTimeout(t);
-      server = await r.json();
-    } catch (e) {
-      server = null;
+    // The server can be slow right after start-up, so try a few times before giving up.
+    server = null;
+    for (let attempt = 0; attempt < 3 && !server; attempt++) {
+      try {
+        const ctrl = new AbortController();
+        const t = setTimeout(() => ctrl.abort(), refresh ? 20000 : 5000);
+        const r = await fetch(SERVER + '/status' + (refresh ? '?refresh=1' : ''), { signal: ctrl.signal });
+        clearTimeout(t);
+        server = await r.json();
+      } catch (e) {
+        if (attempt < 2) await new Promise(res => setTimeout(res, 1000));
+      }
     }
     loadVoices();
     renderVoiceCards();
@@ -664,7 +683,7 @@ input[type=range]{width:130px;accent-color:var(--accent)}
   });
 
   text.addEventListener('input', saveText);
-  playBtn.addEventListener('click', () => { if (state !== 'idle') stop(); play(); });
+  playBtn.addEventListener('click', () => { unlockAudio(); if (state !== 'idle') stop(); play(); });
   pauseBtn.addEventListener('click', togglePause);
   stopBtn.addEventListener('click', stop);
   exportWav.addEventListener('click', () => exportAudio(false));

@@ -10,3 +10,6 @@ neural/piper_windows_amd64.zip
 *.part
 neural/*.log
 neural/*.err
+
+desktop/node_modules/
+desktop/dist/
